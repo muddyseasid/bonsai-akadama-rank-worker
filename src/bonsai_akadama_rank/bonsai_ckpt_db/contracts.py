@@ -74,6 +74,25 @@ class RetractionRecord:
 
 
 @dataclass(frozen=True)
+class ReleaseDecisionRecord:
+    """Durable publish/halt adjudication basis stored in soil_release_decisions."""
+
+    decision_id: int
+    batch_key: str
+    species_group: str
+    decision: str
+    reason_code: str
+    basis_digest: str
+    revision_id: int | None
+    epoch: int | None
+    decision_json: str
+    decided_at_ms: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class CommitOutcome:
     """Outcome returned after committing or replaying a ranking batch."""
 
@@ -94,6 +113,7 @@ class LedgerSnapshot:
     active_step_index: int
     revisions: tuple[RevisionRecord, ...]
     retractions: tuple[RetractionRecord, ...]
+    release_decisions: tuple[ReleaseDecisionRecord, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -104,4 +124,5 @@ class LedgerSnapshot:
             "active_step_index": self.active_step_index,
             "revisions": [r.to_dict() for r in self.revisions],
             "retractions": [r.to_dict() for r in self.retractions],
+            "release_decisions": [d.to_dict() for d in self.release_decisions],
         }

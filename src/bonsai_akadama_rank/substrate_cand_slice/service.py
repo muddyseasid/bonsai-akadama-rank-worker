@@ -14,6 +14,11 @@ from .contracts import (
     SubstrateMixCandidate,
 )
 
+#: Rejection reason for under-fired akadama that disintegrates (powders) on wetting.
+REASON_WET_SLAKING = "underfired_wet_slaking_powder"
+#: Rejection reason for lots whose aeration is already at/below the compaction floor.
+REASON_COMPACTED_AIR_FLOOR = "compacted_air_porosity_floor"
+
 
 class SubstrateSliceService:
     """Filters, masks, deduplicates, and canonically shards bonsai substrate mixes."""
@@ -51,8 +56,27 @@ class SubstrateSliceService:
             candidate.cec_meq,
             candidate.fines_dust_pct,
             candidate.target_relevance,
+            candidate.wet_slaking_pct,
         )
         return all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in fields)
+
+    @staticmethod
+    def assess_compaction(
+        candidate: SubstrateMixCandidate,
+        query: SpeciesQuerySpec,
+    ) -> str | None:
+        """Return the entry-gate rejection reason for a compacted/powdering lot.
+
+        The screen catches the low-temperature under-fired akadama failure mode
+        described by the nursery reports: high wet slaking (the granule powders
+        after water contact) or air porosity at/below the physical root-respiration
+        floor. ``None`` means the lot passes the compaction entry screen.
+        """
+        if float(candidate.wet_slaking_pct) > float(query.max_wet_slaking_pct):
+            return REASON_WET_SLAKING
+        if float(candidate.air_porosity_pct) < float(query.min_air_porosity_pct):
+            return REASON_COMPACTED_AIR_FLOOR
+        return None
 
     @staticmethod
     def _record_fingerprint(candidate: SubstrateMixCandidate) -> str:
@@ -68,6 +92,7 @@ class SubstrateSliceService:
             "f": f"{candidate.fines_dust_pct:.12g}",
             "r": f"{candidate.target_relevance:.12g}",
             "s": candidate.source_shard,
+            "l": f"{candidate.wet_slaking_pct:.12g}",
         }
         return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
@@ -100,6 +125,7 @@ class SubstrateSliceService:
         future_cutoff_count = 0
         non_finite_count = 0
         fines_or_sieve_count = 0
+        compacted_count = 0
 
         for cand in candidates:
             key = cand.canonical_key()
@@ -125,6 +151,11 @@ class SubstrateSliceService:
             if cand.granule_mm < query.min_granule_mm:
                 fines_or_sieve_count += 1
                 rejected_list.append(RejectedCandidate(key, "undersized_granule"))
+                continue
+            compaction_reason = self.assess_compaction(cand, query)
+            if compaction_reason is not None:
+                compacted_count += 1
+                rejected_list.append(RejectedCandidate(key, compaction_reason))
                 continue
 
             existing = accepted_map.get(key)
@@ -159,6 +190,7 @@ class SubstrateSliceService:
             non_finite_count=non_finite_count,
             fines_or_sieve_count=fines_or_sieve_count,
             batch_digest=digest,
+            compacted_lot_count=compacted_count,
         )
 
     def merge_slices(
@@ -173,6 +205,7 @@ class SubstrateSliceService:
         total_future = 0
         total_nan = 0
         total_fines = 0
+        total_compacted = 0
         prior_rejected: list[RejectedCandidate] = []
 
         for part in slices:
@@ -181,6 +214,7 @@ class SubstrateSliceService:
             total_future += part.future_cutoff_count
             total_nan += part.non_finite_count
             total_fines += part.fines_or_sieve_count
+            total_compacted += part.compacted_lot_count
             prior_rejected.extend(part.rejected)
 
         merged = self.slice_candidates(combined, query, shard_count=shard_count)
@@ -202,6 +236,7 @@ class SubstrateSliceService:
             non_finite_count=total_nan + merged.non_finite_count,
             fines_or_sieve_count=total_fines + merged.fines_or_sieve_count,
             batch_digest=merged.batch_digest,
+            compacted_lot_count=total_compacted + merged.compacted_lot_count,
         )
 
     def partition_micro_batches(

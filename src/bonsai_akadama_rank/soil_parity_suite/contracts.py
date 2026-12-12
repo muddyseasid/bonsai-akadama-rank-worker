@@ -58,6 +58,21 @@ class FaultReplayReport:
     downstream_states_reset: bool
     fenced_module_count: int
     all_passed: bool
+    degenerate_consistency_passed: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ConditionConsistencyReport:
+    """Regression evidence for large pH shifts and constant-CEC shard selection."""
+
+    all_consistent: bool
+    checks: dict[str, bool]
+    baseline_ranking_digest: str
+    ph_shift_ranking_digest: str
+    constant_cec_ranking_digest: str
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

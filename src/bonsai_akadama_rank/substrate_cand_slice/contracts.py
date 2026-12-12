@@ -23,6 +23,9 @@ class SubstrateMixCandidate:
     target_relevance: float = 0.5
     is_padding: bool = False
     source_shard: str = "nursery-a"
+    #: Wet disintegration (slaking) percentage: high for low-temperature
+    #: under-fired akadama that powders after water contact and compacts.
+    wet_slaking_pct: float = 0.0
 
     def canonical_key(self) -> tuple[str, str, int]:
         """Return deterministic ordering and deduplication key."""
@@ -44,6 +47,7 @@ class SubstrateMixCandidate:
             "target_relevance": float(self.target_relevance),
             "is_padding": bool(self.is_padding),
             "source_shard": self.source_shard,
+            "wet_slaking_pct": float(self.wet_slaking_pct),
         }
 
     @classmethod
@@ -63,6 +67,7 @@ class SubstrateMixCandidate:
             target_relevance=float(raw.get("target_relevance", 0.5)),
             is_padding=bool(raw.get("is_padding", False)),
             source_shard=str(raw.get("source_shard", "nursery-a")),
+            wet_slaking_pct=float(raw.get("wet_slaking_pct", 0.0)),
         )
 
 
@@ -78,6 +83,11 @@ class SpeciesQuerySpec:
     min_granule_mm: float = 1.5
     max_fines_pct: float = 8.0
     top_k: int = 5
+    #: Physical air-porosity floor enforced at the mix entry: lots below it are
+    #: compacted/root-rot risk even when their dry dust screen passes.
+    min_air_porosity_pct: float = 14.0
+    #: Maximum tolerated wet slaking (powdering) percentage for under-fired lots.
+    max_wet_slaking_pct: float = 30.0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize query specification into dictionary form."""
@@ -90,6 +100,8 @@ class SpeciesQuerySpec:
             "min_granule_mm": float(self.min_granule_mm),
             "max_fines_pct": float(self.max_fines_pct),
             "top_k": int(self.top_k),
+            "min_air_porosity_pct": float(self.min_air_porosity_pct),
+            "max_wet_slaking_pct": float(self.max_wet_slaking_pct),
         }
 
     @classmethod
@@ -104,6 +116,8 @@ class SpeciesQuerySpec:
             min_granule_mm=float(raw.get("min_granule_mm", 1.5)),
             max_fines_pct=float(raw.get("max_fines_pct", 8.0)),
             top_k=max(1, int(raw.get("top_k", 5))),
+            min_air_porosity_pct=float(raw.get("min_air_porosity_pct", 14.0)),
+            max_wet_slaking_pct=float(raw.get("max_wet_slaking_pct", 30.0)),
         )
 
 
@@ -130,3 +144,5 @@ class SlicedBatch:
     non_finite_count: int
     fines_or_sieve_count: int
     batch_digest: str
+    #: Lots blocked at the entry for compaction / wet-powdering (under-fired akadama).
+    compacted_lot_count: int = 0

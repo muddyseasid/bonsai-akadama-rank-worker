@@ -5,6 +5,13 @@
     "default_max_fines_pct": 8.0,
     "default_top_k": 5
   },
+  "intake_gate": {
+    "enabled": true,
+    "min_air_porosity_pct": 14.0,
+    "max_wet_slaking_pct": 30.0,
+    "reason_compacted_air_floor": "compacted_air_porosity_floor",
+    "reason_wet_slaking": "underfired_wet_slaking_powder"
+  },
   "normalization": {
     "winsor_lower_quantile": 0.05,
     "winsor_upper_quantile": 0.95,
@@ -35,6 +42,21 @@
     "quarantine_fines_ratio": 0.45,
     "softmax_temperature": 1.0,
     "quarantine_z_limit": 3.5
+  },
+  "release_gate": {
+    "enabled": true,
+    "min_healthy_candidates": 3,
+    "publish_partial_topk": true,
+    "max_rank_turnover": 0.8,
+    "thin_pool_margin": 1,
+    "stability_guard_enabled": true
+  },
+  "bench_caps": {
+    "thousand_items": 1000,
+    "thousand_batches": 12,
+    "max_p95_batch_ms": 500.0,
+    "max_peak_memory_kib": 65536.0,
+    "max_memory_per_item_bytes": 65536.0
   },
   "http": {
     "default_host": "127.0.0.1",

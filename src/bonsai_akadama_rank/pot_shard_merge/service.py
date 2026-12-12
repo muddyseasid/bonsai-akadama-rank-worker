@@ -247,6 +247,30 @@ class PotShardMergeService:
             if species_group == "*" or self._active_items[k].species_group == species_group
         )
 
+    def peek_active_item(
+        self, canonical_key: tuple[str, str, int]
+    ) -> ScoredSubstrateItem | None:
+        """Return the currently folded item for a key without mutating state."""
+        return self._active_items.get(canonical_key)
+
+    def restore_items(
+        self,
+        prior_items: Mapping[tuple[str, str, int], ScoredSubstrateItem | None],
+        revision: int | None = None,
+    ) -> ShardFoldSnapshot:
+        """Restore a captured fold state after a held (non-committed) batch.
+
+        Keys mapped to ``None`` are removed; keys mapped to an item are put back
+        exactly as captured. The revision fence is checked but not advanced.
+        """
+        target_rev = self._check_revision(revision)
+        for key, item in prior_items.items():
+            if item is None:
+                self._active_items.pop(key, None)
+            else:
+                self._active_items[key] = item
+        return self._build_fold_snapshot(target_rev)
+
     def _build_fold_snapshot(self, revision: int) -> ShardFoldSnapshot:
         """Compute canonical checksum and compensated sum of active items."""
         ordered_keys = sorted(self._active_items.keys())

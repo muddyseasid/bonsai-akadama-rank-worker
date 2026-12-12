@@ -18,10 +18,12 @@ from .substrate_cand_slice import SpeciesQuerySpec, SubstrateMixCandidate
 ROUTE_MANIFEST: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "summary": "Service health and active revision head"},
     {"method": "GET", "path": "/routes", "summary": "List available HTTP endpoints"},
-    {"method": "POST", "path": "/api/v1/soil/recommend", "summary": "Rank substrate mixes and commit batch"},
-    {"method": "GET", "path": "/api/v1/soil/ledger", "summary": "Inspect WAL revisions, weights, and retractions"},
+    {"method": "POST", "path": "/api/v1/soil/recommend", "summary": "Rank substrate mixes, adjudicate publish/halt, and commit batch"},
+    {"method": "GET", "path": "/api/v1/soil/ledger", "summary": "Inspect WAL revisions, weights, retractions, and release decisions"},
     {"method": "POST", "path": "/api/v1/soil/retract", "summary": "Retract a late-recalled substrate mix lot"},
     {"method": "POST", "path": "/api/v1/soil/rollback", "summary": "Roll back revision and fence downstream state"},
+    {"method": "POST", "path": "/api/v1/soil/recover", "summary": "Recover an interrupted rollback and reconcile downstream fences"},
+    {"method": "POST", "path": "/api/v1/soil/release", "summary": "Dry-run the intake compaction gate and publish/halt adjudication"},
     {"method": "POST", "path": "/api/v1/soil/parity", "summary": "Run six-mode batch invariance parity audit"},
 )
 
@@ -65,6 +67,12 @@ class BonsaiApiDispatcher:
             if verb == "POST" and path == "/api/v1/soil/rollback":
                 payload = self._parse_json_body(body)
                 return self._handle_rollback(payload)
+            if verb == "POST" and path == "/api/v1/soil/recover":
+                self._parse_json_body(body)
+                return (200, self._pipeline.recover_interrupted_rollback())
+            if verb == "POST" and path == "/api/v1/soil/release":
+                payload = self._parse_json_body(body)
+                return self._handle_release(payload)
             if verb == "POST" and path == "/api/v1/soil/parity":
                 payload = self._parse_json_body(body)
                 return self._handle_parity(payload)
@@ -117,6 +125,25 @@ class BonsaiApiDispatcher:
     def _handle_rollback(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         target_revision = int(payload["target_revision"])
         result = self._pipeline.rollback_version(target_revision)
+        return (200, result)
+
+    def _handle_release(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        batch_key = str(payload["batch_key"])
+        raw_cands = payload.get("candidates")
+        if not isinstance(raw_cands, list):
+            raise ValueError("candidates must be a list of substrate mix objects")
+        candidates = [SubstrateMixCandidate.from_dict(item) for item in raw_cands]
+        query_raw = payload.get("query", {})
+        if not isinstance(query_raw, dict):
+            raise ValueError("query must be an object")
+        query = SpeciesQuerySpec.from_dict(query_raw)
+        logits = payload.get("species_logits")
+        result = self._pipeline.adjudicate_release(
+            batch_key=batch_key,
+            candidates=candidates,
+            query=query,
+            species_logits=logits,
+        )
         return (200, result)
 
     def _handle_parity(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:

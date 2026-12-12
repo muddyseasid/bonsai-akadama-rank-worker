@@ -14,11 +14,12 @@ Layer 2:       pot_shard_merge                |
                root_rank_accum                |
                      \                        /
 Layer 3:              soil_parity_suite
+             release_governance (pure verdict + basis digest)
                              |
 Orchestration: pipeline -> http_api -> cli -> __main__
 ```
 
-No circular imports exist across layers, and no shared utility grab-bag modules are used.
+`release_governance` is a dependency-free pure decision layer (only stdlib + its own contracts); the pipeline owns ordering and state rollback. No circular imports exist across layers, and no shared utility grab-bag modules are used.
 
 ## 2. Numerical Invariance Strategy
 
@@ -47,6 +48,21 @@ Species urgency weights are computed after shifting logits by the maximum finite
 2. `pot_shard_merge.reset_for_revision(...)` clears active shard fold maps and advances the fence.
 3. `root_rank_accum.rollback_to_revision(...)` wipes staged micro-batch buffers, restores checkpointed weights and step index, and updates the fence.
 4. `rot_risk_gate.fence_and_reset(...)` clears quarantined shard lists and cross-batch compaction drift baselines.
+
+### 3.1 Publish/Halt Adjudication and Tentative-State Rollback
+
+The recommendation path now computes the filtered batch, gate verdict, standardized vectors, scores, tentative fold, ranking, and gradient update BEFORE the release verdict. `ReleaseGovernorService` is a pure function of counts, gate status, Top-K keys, the previous published board, and policy; its evidence dict is canonicalized and hashed into `basis_digest` (the timestamp is excluded so the same batch always yields the same basis).
+
+The pipeline then follows one of three commits:
+- **PUBLISH**: the existing `commit_revision` path persists the revision/receipt with the decision embedded; after the commit the four service fences advance and the decision row is upserted with the new `(revision_id, epoch)`.
+- **HALT**: no revision or receipt is written. The accumulator is restored to `(prev_weights, prev_step)`, the merger restores the exact pre-batch `ScoredSubstrateItem` objects captured per batch key (keys absent before are removed), and the response carries the pre-batch official ranking. The HALT decision is still persisted to `soil_release_decisions` so 停更 is auditable.
+- **Commit failure / idempotent replay**: the same accumulator + fold restoration runs, preventing a replayed or rejected batch from leaving re-scored items in the official fold (this also keeps weights and board consistent after replay).
+
+The turnover guard compares the proposed Top-K against the newest `PUBLISH` decision's stored keys (durable across restarts); the count-based floor handles the "候补太少" case deterministically without relying on ranking proximity heuristics.
+
+### 3.2 Interrupted-Rollback Journal
+
+SQLite's transactional rollback makes the ledger update atomic; the recoverable interruption window is the orchestration reset phase or a process kill. The rollback transaction therefore upserts a single-row `rollback_journal(id=1)` marker as `IN_PROGRESS`; the pipeline marks it `COMPLETED` only after all four resets succeed. `recover_interrupted_rollback()` treats the ledger head as source of truth, re-runs the four resets from the head revision's checkpoint weights/step and retraction set, and completes the marker. Pipeline construction calls this recovery automatically, so a reopened file-backed service self-heals; the HTTP `/api/v1/soil/recover` route and `cli recover` expose the same operation for a running deployment.
 
 ## 4. Phase-2 Evolution Hooks
 

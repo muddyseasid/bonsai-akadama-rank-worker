@@ -28,7 +28,13 @@ from bonsai_akadama_rank.substrate_cand_slice import (
     SubstrateSliceService,
 )
 
-from .contracts import BenchmarkReport, FaultReplayReport, ModeParityEntry, ParityAuditReport
+from .contracts import (
+    BenchmarkReport,
+    ConditionConsistencyReport,
+    FaultReplayReport,
+    ModeParityEntry,
+    ParityAuditReport,
+)
 
 
 class SoilParitySuiteService:
@@ -161,6 +167,72 @@ class SoilParitySuiteService:
             verified.append(ModeParityEntry(e.mode, e.ranking_digest, e.score_sum_dec, e.top_k_skus, e.updated_weights, e.grad_norm, ok))
         return ParityAuditReport(active_q.species_group, ref.mode, all(x.matches_reference for x in verified), str(max_s), max_w, tuple(verified))
 
+    def run_degenerate_condition_audit(
+        self,
+        candidates: Sequence[SubstrateMixCandidate] | None = None,
+        query: SpeciesQuerySpec | None = None,
+        species_logits: Mapping[str, float] | None = None,
+        ph_offset: float = 1_000_000_000.0,
+        constant_cec: float = 17.0,
+    ) -> ConditionConsistencyReport:
+        """Verify weights and board stay consistent under pH shift / constant CEC.
+
+        The brief calls out two distortion conditions for shard-wise selection:
+        a large global pH offset (sensor bias) and a constant CEC channel. This
+        audit runs the six-mode parity for the baseline, the pH-shifted feed, the
+        constant-CEC feed, and the combined condition, and requires bit-identical
+        boards/weights across every topology plus digest invariance to the shift.
+        """
+        active_q = query or SpeciesQuerySpec(species_group="black_pine", cutoff_repot_day=60, top_k=5)
+        data = tuple(candidates) if candidates is not None else self.build_sample_dataset(active_q.species_group, 12)
+        logits = dict(species_logits) if species_logits is not None else {
+            "black_pine": 4.2, "japanese_maple": 3.1, "satsuki_azalea": 2.7,
+        }
+
+        def _variant(ph_shift: float = 0.0, cec_value: float | None = None) -> tuple[SubstrateMixCandidate, ...]:
+            out: list[SubstrateMixCandidate] = []
+            for cand in data:
+                raw = cand.to_dict()
+                raw["substrate_ph"] = float(cand.substrate_ph) + ph_shift
+                if cec_value is not None:
+                    raw["cec_meq"] = float(cec_value)
+                out.append(SubstrateMixCandidate.from_dict(raw))
+            return tuple(out)
+
+        baseline = self.run_six_mode_parity(candidates=data, query=active_q, species_logits=logits)
+        ph_shifted = self.run_six_mode_parity(
+            candidates=_variant(ph_shift=ph_offset), query=active_q, species_logits=logits
+        )
+        cec_flat = self.run_six_mode_parity(
+            candidates=_variant(cec_value=constant_cec), query=active_q, species_logits=logits
+        )
+        combined = self.run_six_mode_parity(
+            candidates=_variant(ph_shift=ph_offset, cec_value=constant_cec),
+            query=active_q, species_logits=logits,
+        )
+        checks = {
+            "baseline_six_mode": baseline.all_modes_match,
+            "ph_shift_six_mode": ph_shifted.all_modes_match,
+            "ph_shift_board_digest_invariant": (
+                ph_shifted.entries[0].ranking_digest == baseline.entries[0].ranking_digest
+            ),
+            "ph_shift_weights_invariant": ph_shifted.max_weight_diff == 0.0,
+            "constant_cec_six_mode": cec_flat.all_modes_match,
+            "constant_cec_zero_score_diff": cec_flat.max_score_diff_dec == "0",
+            "constant_cec_zero_weight_diff": cec_flat.max_weight_diff == 0.0,
+            "combined_six_mode": combined.all_modes_match,
+            "combined_matches_constant_cec_board": (
+                combined.entries[0].ranking_digest == cec_flat.entries[0].ranking_digest
+            ),
+        }
+        return ConditionConsistencyReport(
+            all_consistent=all(checks.values()),
+            checks=checks,
+            baseline_ranking_digest=baseline.entries[0].ranking_digest,
+            ph_shift_ranking_digest=ph_shifted.entries[0].ranking_digest,
+            constant_cec_ranking_digest=cec_flat.entries[0].ranking_digest,
+        )
+
     def run_fault_replay(self) -> FaultReplayReport:
         """Verify parity, retraction, idempotency, conflict, and rollback fencing."""
         parity = self.run_six_mode_parity()
@@ -230,8 +302,16 @@ class SoilParitySuiteService:
         finally:
             db.close()
 
-        all_ok = parity.all_modes_match and retraction_removed and idempotent_ok and conflict_detected and stale_fenced and ds_reset
-        return FaultReplayReport(parity.all_modes_match, retraction_removed, idempotent_ok, conflict_detected, stale_fenced, ds_reset, fenced_n, all_ok)
+        condition = self.run_degenerate_condition_audit()
+        all_ok = (
+            parity.all_modes_match and retraction_removed and idempotent_ok
+            and conflict_detected and stale_fenced and ds_reset
+            and condition.all_consistent
+        )
+        return FaultReplayReport(
+            parity.all_modes_match, retraction_removed, idempotent_ok, conflict_detected,
+            stale_fenced, ds_reset, fenced_n, all_ok, condition.all_consistent,
+        )
 
     def run_benchmark(self, total_items: int = 400, batch_count: int = 8) -> BenchmarkReport:
         """Measure O(N) bounded memory via tracemalloc alongside throughput and P95 latency."""
